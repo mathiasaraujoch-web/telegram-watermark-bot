@@ -1,0 +1,98 @@
+python-telegram-bot==20.7
+Pillow
+
+import os
+import io
+from PIL import Image, ImageDraw, ImageFont, ImageEnhance
+from telegram import Update
+from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, filters, ContextTypes
+
+# -------- Settings via environment variables --------
+BOT_TOKEN = os.getenv("BOT_TOKEN")  # required
+WATERMARK_TEXT = os.getenv("WATERMARK_TEXT", "")  # e.g., "WaniPicks"
+WATERMARK_IMAGE = os.getenv("WATERMARK_IMAGE", "")  # path to a PNG with transparency (optional)
+WM_OPACITY = float(os.getenv("WM_OPACITY", "0.35"))  # 0..1
+WM_SCALE = float(os.getenv("WM_SCALE", "0.25"))  # relative to shorter side (for image watermark)
+WM_MARGIN = int(os.getenv("WM_MARGIN", "24"))  # px margin from edges
+WM_POSITION = os.getenv("WM_POSITION", "bottom_right")  # top_left, top_right, bottom_left, bottom_right, center
+FONT_PATH = os.getenv("FONT_PATH", "")  # optional TTF path for text watermark
+FONT_SIZE = int(os.getenv("FONT_SIZE", "48"))
+
+if not BOT_TOKEN:
+    raise RuntimeError("Please set BOT_TOKEN in your environment.")
+
+POSITIONS = {"top_left":"tl", "top_right":"tr", "bottom_left":"bl", "bottom_right":"br", "center":"c"}
+
+def apply_watermark(im: Image.Image) -> Image.Image:
+    im = im.convert("RGBA")
+    overlay = Image.new("RGBA", im.size, (0,0,0,0))
+    draw = ImageDraw.Draw(overlay)
+
+    if WATERMARK_IMAGE and os.path.exists(WATERMARK_IMAGE):
+        logo = Image.open(WATERMARK_IMAGE).convert("RGBA")
+        s = min(im.size)
+        target = int(s * WM_SCALE)
+        ratio = min(target / logo.width, target / logo.height)
+        logo = logo.resize((max(1,int(logo.width*ratio)), max(1,int(logo.height*ratio))), Image.LANCZOS)
+        if WM_OPACITY < 1:
+            alpha = logo.split()[-1]
+            alpha = ImageEnhance.Brightness(alpha).enhance(WM_OPACITY)
+            logo.putalpha(alpha)
+        w, h = im.size
+        lw, lh = logo.size
+        x, y = _position_xy(w, h, lw, lh, WM_MARGIN)
+        overlay.paste(logo, (x, y), logo)
+    elif WATERMARK_TEXT:
+        if FONT_PATH and os.path.exists(FONT_PATH):
+            font = ImageFont.truetype(FONT_PATH, FONT_SIZE)
+        else:
+            font = ImageFont.load_default()
+        text = WATERMARK_TEXT
+        tw, th = draw.textsize(text, font=font)
+        w, h = im.size
+        x, y = _position_xy(w, h, tw, th, WM_MARGIN)
+        shadow = (0,0,0,int(255*WM_OPACITY))
+        fill = (255,255,255,int(255*WM_OPACITY))
+        for dx, dy in [(1,1),(-1,1),(1,-1),(-1,-1)]:
+            draw.text((x+dx, y+dy), text, font=font, fill=shadow)
+        draw.text((x, y), text, font=font, fill=fill)
+    else:
+        return im
+    return Image.alpha_composite(im, overlay).convert("RGB")
+
+def _position_xy(W, H, w, h, m):
+    pos = POSITIONS.get(WM_POSITION, "br")
+    if pos == "tl":
+        return m, m
+    if pos == "tr":
+        return W - w - m, m
+    if pos == "bl":
+        return m, H - h - m
+    if pos == "c":
+        return (W - w)//2, (H - h)//2
+    return W - w - m, H - h - m
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text("👋 Envíame una foto y le pondré la marca de agua.")
+
+async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    file = await update.message.photo[-1].get_file()
+    b = await file.download_as_bytearray()
+    im = Image.open(io.BytesIO(b))
+    out = apply_watermark(im)
+    bio = io.BytesIO()
+    bio.name = "watermarked.jpg"
+    out.save(bio, format="JPEG", quality=90)
+    bio.seek(0)
+    await update.message.reply_document(bio, caption="✅ Marca de agua aplicada.")
+
+def main():
+    app = ApplicationBuilder().token(BOT_TOKEN).build()
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(MessageHandler(filters.PHOTO, handle_photo))
+    app.run_polling()
+
+if __name__ == "__main__":
+    main()
+
+worker: python watermark_bot.py
